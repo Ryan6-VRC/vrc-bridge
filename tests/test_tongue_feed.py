@@ -105,6 +105,7 @@ def _hold(pred, secs=0.3):
 
 
 LEFT = {"TongueLeft": 1.0, "TongueRight": 0.0, "TongueUp": 0.0, "TongueDown": 0.0, "TongueRoll": 0.0}
+UP = dict(LEFT, TongueLeft=0.0, TongueUp=1.0)
 
 
 def test_a_direction_lands_while_the_sources_tongue_is_out(rig):
@@ -263,11 +264,21 @@ def test_seen_alone_never_opens_the_gate(rig):
 
 
 def test_the_hold_runs_out_after_hold_secs(rig):
+    rig.values, rig.seen = UP, 1.0
+    rig.tongue_out = 1.0
+    assert _wait(lambda: rig.byte("TongueUp") > 200)
+    rig.tongue_out = 0.0
+    assert _wait(lambda: rig.byte("TongueUp") == 0 and rig.byte("TongueOut") == 0, timeout=2.0)
+
+
+def test_seen_without_the_tongue_pointing_up_holds_nothing(rig):
+    """A camera can read a smile just after the tongue goes in as a tongue still out; only up is held."""
     rig.values, rig.seen = LEFT, 1.0
     rig.tongue_out = 1.0
     assert _wait(lambda: rig.byte("TongueLeft") > 200)
     rig.tongue_out = 0.0
-    assert _wait(lambda: rig.byte("TongueLeft") == 0 and rig.byte("TongueOut") == 0, timeout=2.0)
+    assert _wait(lambda: rig.byte("TongueLeft") == 0, timeout=0.5)
+    assert BLOB_KEYS.index("TongueOut") not in rig.face._overrides
 
 
 def test_without_seen_the_gate_closes_with_the_source(rig):
@@ -281,9 +292,9 @@ def test_without_seen_the_gate_closes_with_the_source(rig):
 
 
 def test_tongue_out_goes_back_to_the_source_when_it_returns(rig):
-    rig.values, rig.seen = LEFT, 0.9
+    rig.values, rig.seen = UP, 0.9
     rig.tongue_out = 1.0
-    assert _wait(lambda: rig.byte("TongueLeft") > 200)
+    assert _wait(lambda: rig.byte("TongueUp") > 200)
     rig.tongue_out = 0.0
     assert _wait(lambda: rig.byte("TongueOut") == int(0.3 * 255))
     rig.tongue_out = 0.6
@@ -300,8 +311,8 @@ def test_tongue_out_falls_slowly_from_its_peak_while_the_tracker_sees_the_tongue
         r.tongue = TongueFeedMapping(r.bridge, r.face, tuning=tune)
         r.tongue.register(); r.tongue.activate()
         try:
-            r.values, r.seen, r.tongue_out = LEFT, 0.9, 1.0
-            assert _wait(lambda: r.byte("TongueLeft") > 200 and r.byte("TongueOut") == 255)
+            r.values, r.seen, r.tongue_out = UP, 0.9, 1.0
+            assert _wait(lambda: r.byte("TongueUp") > 200 and r.byte("TongueOut") == 255)
             r.tongue_out = 0.5                              # the source dips
             time.sleep(0.4)
             assert r.byte("TongueOut") > int(0.7 * 255)     # about 1.0 less 0.5 a second, not the source's 0.5

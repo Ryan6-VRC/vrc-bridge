@@ -464,10 +464,11 @@ class TongueSettings:
     open_at: float = 0.15                # the source's TongueOut at which tongue values start to land
     close_at: float = 0.05               # ... and below which they stop
     ttl_secs: float = 0.25               # a value not renewed within this is dropped from the blob
-    hold_at: float = 0.5                 # the tracker's `seen` that holds an open gate ...
-    hold_secs: float = 5.0               # ... for at most this long after the source last read open_at
+    hold_at: float = 0.5                 # the tracker's `seen` that, with the tongue pointing up ...
+    hold_up: float = 0.3                 # ... (smoothed TongueUp at least this), holds an open gate ...
+    hold_secs: float = 1.5               # ... for at most this long after the source last read open_at
     hold_out: float = 0.3                # TongueOut's least while the gate is open
-    peak_decay: float = 0.5              # TongueOut's fall a second from its recent peak while `seen` holds
+    peak_decay: float = 1.0              # TongueOut's fall a second from its recent peak while held
     min_cutoff: float = 2.5              # the tongue's One-Euro filter
     beta: float = 0.1
     d_cutoff: float = 1.0
@@ -478,6 +479,7 @@ class TongueSettings:
         _in_range(self.close_at, 0.0, self.open_at, f"{at}.close_at")
         _positive(self.ttl_secs, f"{at}.ttl_secs")
         _in_range(self.hold_at, 0.0, 1.0, f"{at}.hold_at")
+        _in_range(self.hold_up, 0.0, 1.0, f"{at}.hold_up")
         _non_negative(self.hold_secs, f"{at}.hold_secs")
         _in_range(self.hold_out, 0.0, 1.0, f"{at}.hold_out")
         _non_negative(self.peak_decay, f"{at}.peak_decay")

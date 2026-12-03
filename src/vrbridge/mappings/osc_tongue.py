@@ -20,16 +20,18 @@ avatar see one face.
   below, or the source goes inactive. A threshold and not a product, because an avatar that already
   scales its tongue shapes by `TongueOut` would otherwise be scaled twice; many avatars do not, and on
   them this gate is what keeps a direction from bending a tongue that is not out.
-* **The hold.** A source may lose the tongue while it points somewhere (a headset's own tracking can
-  read a tongue pointed up as not out at all). So an open gate is also held while the tracker's `seen`
-  is at or above `hold_at`, for at most `hold_secs` after the source last read `open_at` or more: the
-  source opens the gate, and the tracker can only keep it open.
-* **`TongueOut` while the gate is open.** The source's own value also dips while the tongue points
-  away from it, and an avatar's mouth shapes follow `TongueOut`. So while the gate is open and `seen`
-  is at or above `hold_at`, `TongueOut` falls no faster than `peak_decay` a second from the source's
-  recent peak, and while the gate is open it is never below `hold_out`. Where that floor is above the
-  source's value it is written; otherwise `TongueOut` is the source's, untouched. The tracker never
-  sends `TongueOut`.
+* **The hold.** A source may lose the tongue while it points up (a headset's own tracking can read a
+  tongue pointed up as not out at all). So an open gate is also held while the tongue is pointing up
+  (the smoothed `TongueUp` at or above `hold_up`) and the tracker's `seen` is at or above `hold_at`, for
+  at most `hold_secs` after the source last read `open_at` or more: the source opens the gate, and the
+  tracker can only keep it open, and only for up. `seen` alone is not enough: a camera tracker can read
+  a smile just after the tongue goes in as a tongue still out, which held the tongue out for up to a
+  second when the hold asked for `seen` alone.
+* **`TongueOut` while the gate is open.** The source's own value also dips while the tongue points up,
+  and an avatar's mouth shapes follow `TongueOut`. So under the hold's same condition, `TongueOut` falls
+  no faster than `peak_decay` a second from the source's recent peak, and while the gate is open it is
+  never below `hold_out`. Where that floor is above the source's value it is written; otherwise
+  `TongueOut` is the source's, untouched. The tracker never sends `TongueOut`.
 * **Expiry.** Each write carries a `ttl` of `[tongue] ttl_secs`, so the sender drops the values by
   itself when the tracker stops, stalls or dies, whatever state this mapping is in. The keys are also
   cleared at once when the gate closes, on an avatar change and on stop.
@@ -191,14 +193,15 @@ class TongueFeedMapping(Mapping):
         with self._lock:
             if g is not None and g >= t.open_at:
                 self._last_high = now
-            held = self._last_high is not None and now - self._last_high <= t.hold_secs and seen >= t.hold_at
+            pointing_up = seen >= t.hold_at and self._filters["TongueUp"].x >= t.hold_up   # as last smoothed
+            held = self._last_high is not None and now - self._last_high <= t.hold_secs and pointing_up
             self._open = g is not None and (g >= t.open_at or (self._open and (g > t.close_at or held)))
             if not (self._open and self.enabled):
                 self._release()
                 return
             smoothed = {k: f.step(values.get(k, 0.0), dt, *self._knobs) for k, f in self._filters.items()}
             self._peak = max(g, self._peak - t.peak_decay * dt)
-            floor = max(self._peak if seen >= t.hold_at else 0.0, t.hold_out)
+            floor = max(self._peak if pointing_up else 0.0, t.hold_out)
             if floor > g:
                 smoothed["TongueOut"] = floor
                 self._holding = True
