@@ -468,8 +468,8 @@ class TongueSettings:
     hold_secs: float = 5.0               # ... for at most this long after the source last read open_at
     hold_out: float = 0.3                # TongueOut's least while the gate is open
     peak_decay: float = 0.5              # TongueOut's fall a second from its recent peak while `seen` holds
-    min_cutoff: float = 1.5              # the tongue's One-Euro filter
-    beta: float = 0.05
+    min_cutoff: float = 2.5              # the tongue's One-Euro filter
+    beta: float = 0.1
     d_cutoff: float = 1.0
 
     def validate(self, at: str) -> None:

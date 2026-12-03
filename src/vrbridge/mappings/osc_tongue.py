@@ -12,7 +12,8 @@ avatar see one face.
 * **Smoothing.** One `face_blob.OneEuro` per key under `[tongue]`'s own knobs, stepped on each datagram
   with its real period. A camera tracker's direction is noisier frame to frame than the face's weights,
   so its defaults are far slower than `[face]`'s: on a recorded run of tongue circles they cut jumps of
-  more than 0.15 in one frame from 72 to 7 for about 56 ms of lag. The filters restart from 0 whenever
+  more than 0.15 in one frame from 72 to 33 for about 42 ms of lag; slower still (1.5 Hz, beta 0.05: 7
+  jumps, 68 ms) felt floaty in the headset. The filters restart from 0 whenever
   the values stop landing, so a tongue that comes back eases in rather than jumping from where it was.
 * **The gate.** Values land only while the face source's own `TongueOut` (the sender's `held`,
   filtered, before any override) is at or above `open_at`, and stop once it falls to `close_at` or
