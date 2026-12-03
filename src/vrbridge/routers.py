@@ -99,6 +99,23 @@ def _register_face(router: MappingRouter, bridge: VRBridge) -> Optional[FaceSend
     return face
 
 
+def _register_tongue(router: MappingRouter, bridge: VRBridge,
+                     face: Optional[FaceSenderMapping]) -> None:
+    """Register the tongue feed always-on, outside mode switching, beside a running face sender
+    (`face`, from `_register_face`) when `[tongue] enabled` is true.
+
+    Off by default because it opens a socket. It writes only through the sender's feed, so with no
+    sender there is nothing for it to do; inert until a tracker sends.
+    """
+    from vrbridge.mappings import TongueFeedMapping
+    from vrbridge.settings import settings
+    if face is None or not settings().tongue.enabled:
+        return
+    tongue = TongueFeedMapping(bridge, face)
+    router.register(tongue)
+    tongue.activate()
+
+
 class DefaultRouter(MappingRouter):
     """
     Switch between:
@@ -108,6 +125,7 @@ class DefaultRouter(MappingRouter):
     MuteProxy and BridgePersist are always-on, the leash when `[leash] enabled`, and the
     external AI socket when `[external_ai] enabled`. With the face sender on, it and its toggles are
     always-on in place of VRCFT, and with `--face off` the toggles held false are; otherwise VRCFT is.
+    Beside a running face sender, the tongue feed when `[tongue] enabled`.
     """
 
     def __init__(self, bridge: VRBridge):
@@ -135,6 +153,7 @@ class DefaultRouter(MappingRouter):
 
         # Face toggles of either kind replace VRCFTMapping's: never two sources for one parameter.
         face = _register_face(self, bridge)
+        _register_tongue(self, bridge, face)
         if "osc_face_toggles" not in self._mappings:
             vrcft = VRCFTMapping(bridge)
             self.register(vrcft)
@@ -245,6 +264,7 @@ class CameraPrefabRouter(MappingRouter):
         _register_leash(self, bridge)
         _register_external_ai(self, bridge)
         face = _register_face(self, bridge)
+        _register_tongue(self, bridge, face)
 
         # Managed group
         self.register(IndexPuppetMapping(bridge, face=face))

@@ -30,8 +30,11 @@ this module owns when a blob is sent.
   as long as it is held. `clear_keys(names)` drops overrides, and each key goes back to what `pack`
   produced. A value is clamped to 0..1 and quantized as `pack` quantizes, and skips the filter, so a
   consumer owns its own smoothing. Overrides travel only on the blobs the gate already sends: one set
-  while nothing is sent is held, never expired, and rides the first blob once sending resumes. There
-  is no ownership: two writers to one key is misconfiguration, and the last write wins.
+  while nothing is sent is held and rides the first blob once sending resumes, unless it was set with
+  a `ttl`, in which case it is dropped at the first blob built after `ttl` seconds, so a writer that
+  dies or stalls leaves nothing behind. There is no ownership: two writers to one key is
+  misconfiguration, and the last write wins. `held(name)` reads back what the source itself produced
+  for a key on the last tick, filtered and before any override, for a consumer that gates on it.
 * **Toggles.** `FaceTrackingToggles` is `osc_vrcft` following this source instead of VRCFT's mDNS
   advertisement: `EyeTrackingActive` and `LipTrackingActive` go true while face data flows and false
   when it stops, on the first poll, after each avatar change and on each transition, and false on a
@@ -49,7 +52,7 @@ import time
 from typing import Iterable, Optional
 
 from vrbridge import VRBridge
-from vrbridge.face_blob import BLOB_KEYS, FaceFrame, FaceSmoother, _byte, decode, pack
+from vrbridge.face_blob import BLOB_KEYS, UE_SHAPES, FaceFrame, FaceSmoother, _byte, decode, pack
 from vrbridge.mappings.mapping_base import Mapping
 from vrbridge.mappings.osc_vrcft import INACTIVE_PARAMS, VRCFTMapping
 from vrbridge.osc_manager import FETCH_NOT_FOUND
@@ -65,6 +68,7 @@ LISTEN_HOST = "127.0.0.1"
 _MAX_DT = 0.1
 _JOIN_SECS = 1.0
 _KEY_INDEX = {k: i for i, k in enumerate(BLOB_KEYS)}
+_SHAPE_INDEX = {k: i for i, k in enumerate(UE_SHAPES)}
 
 
 class FaceSenderMapping(Mapping):
@@ -92,11 +96,15 @@ class FaceSenderMapping(Mapping):
         # the sequence a read checks so a streamed flag or an avatar change supersedes it.
         self._full_face: Optional[bool] = None
         self._gate_seq = 0
-        # Other mappings' overrides, blob index -> byte. Written from their threads and copied by the
-        # worker each tick, under a lock of their own: a key write never waits on a gate read. The
-        # sender is already running when its consumers are built, so it guards the very first call.
+        # Other mappings' overrides, blob index -> (byte, monotonic deadline or None). Written from
+        # their threads and copied by the worker each tick, under a lock of their own: a key write
+        # never waits on a gate read. The sender is already running when its consumers are built, so
+        # it guards the very first call.
         self._feed_lock = threading.Lock()
-        self._overrides: dict[int, int] = {}
+        self._overrides: dict[int, tuple[int, Optional[float]]] = {}
+        # The last tick's filtered frame, or None while the source is inactive. Replaced whole by the
+        # worker, read by `held` from any thread.
+        self._held: Optional[FaceFrame] = None
         #: The bound port, once listening. Differs from `[face] port` only when that is 0.
         self.port: Optional[int] = None
 
@@ -156,6 +164,7 @@ class FaceSenderMapping(Mapping):
         for t in threads:
             t.join(timeout=_JOIN_SECS)
         self._last_data = None
+        self._held = None
 
     def _on_stop(self, ctx) -> None:
         self._shutdown()
@@ -172,12 +181,23 @@ class FaceSenderMapping(Mapping):
 
     # ---- the feed: other mappings' values on the blob ------------------------
 
-    def set_keys(self, values: dict[str, float]) -> None:
+    def held(self, name: str) -> Optional[float]:
+        """The source's own value for shape `name` on the last tick, filtered, overrides not applied;
+        None while the source is inactive. Thread-safe. Raises ValueError if `name` is not one of
+        `face_blob.UE_SHAPES`."""
+        if name not in _SHAPE_INDEX:
+            raise ValueError(f"osc_face: {name!r} is not a shape of face_blob.UE_SHAPES")
+        frame = self._held
+        return None if frame is None else frame.shapes[_SHAPE_INDEX[name]]
+
+    def set_keys(self, values: dict[str, float], ttl: Optional[float] = None) -> None:
         """Override each named key with its value, clamped to 0..1, from the next blob sent until
-        `clear_keys` drops it. 0 is an override like any other. Thread-safe. Raises ValueError,
-        writing nothing, if any name is not in `BLOB_KEYS`."""
+        `clear_keys` drops it, or, with `ttl`, until the first blob built `ttl` seconds after this call.
+        0 is an override like any other. Thread-safe. Raises ValueError, writing nothing, if any name
+        is not in `BLOB_KEYS`."""
         index = self._index(values)
-        packed = {index[k]: _byte(v) for k, v in values.items()}
+        deadline = None if ttl is None else time.monotonic() + ttl
+        packed = {index[k]: (_byte(v), deadline) for k, v in values.items()}
         with self._feed_lock:
             self._overrides.update(packed)
 
@@ -260,11 +280,16 @@ class FaceSenderMapping(Mapping):
 
     def _tick(self, dt: float, now: float) -> None:
         if not self.source_active(now):
+            self._held = None
             return
         frame = self._smoother.step(self._frame, dt) if self._smoother else self._frame
+        self._held = frame
         if self._full_face is True and self.enabled:
             with self._feed_lock:
-                overrides = dict(self._overrides)
+                expired = [i for i, (_, d) in self._overrides.items() if d is not None and d <= now]
+                for i in expired:
+                    del self._overrides[i]
+                overrides = {i: v for i, (v, _) in self._overrides.items()}
             blob = pack(frame)
             if overrides:
                 # After the filter: an override is the consumer's value as it wrote it.

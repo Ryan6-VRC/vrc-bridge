@@ -10,11 +10,12 @@ from .osc_muteproxy import MuteProxyMapping
 from .osc_paramlog import ParamLogMapping
 from .osc_persist import BridgePersistMapping
 from .osc_quant import QuantChannelDirectory
+from .osc_tongue import TongueFeedMapping
 from .osc_vrcft import VRCFTMapping
 from .osc_wardrobe import WardrobeMapping
 
 __all__ = ["BridgePersistMapping", "ExternalAIMapping", "FaceSenderMapping", "FaceTrackingToggles", "NoFaceTrackingToggles","IndexPuppetMapping", "LeashMapping", "VirtualLensMapping",
            "UserCameraMapping", "VRCLensMapping", "MuteProxyMapping", "ParamLogMapping",
-           "QuantChannelDirectory", "VRCFTMapping", "WardrobeMapping", "Mapping",
+           "QuantChannelDirectory", "TongueFeedMapping", "VRCFTMapping", "WardrobeMapping", "Mapping",
            "MappingRouter"]
 

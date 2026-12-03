@@ -455,6 +455,24 @@ class FaceSettings:
 
 
 @dataclass(frozen=True)
+class TongueSettings:
+    """`osc_tongue`: tongue direction and roll from a separate tracker onto the face sender's blob,
+    gated on the source's own `TongueOut`. Its module docstring owns the wire and the gate.
+    Smoothing uses `[face]`'s knobs, so the tongue moves in step with the rest of the face."""
+    enabled: bool = False                # registered beside a running face sender when true
+    port: int = 9024                     # loopback UDP; 0 takes any free port, for tests
+    open_at: float = 0.15                # the source's TongueOut at which tongue values start to land
+    close_at: float = 0.05               # ... and below which they stop
+    ttl_secs: float = 0.25               # a value not renewed within this is dropped from the blob
+
+    def validate(self, at: str) -> None:
+        _in_range(self.port, 0, 65535, f"{at}.port")
+        _in_range(self.open_at, 0.0, 1.0, f"{at}.open_at")
+        _in_range(self.close_at, 0.0, self.open_at, f"{at}.close_at")
+        _positive(self.ttl_secs, f"{at}.ttl_secs")
+
+
+@dataclass(frozen=True)
 class Settings:
     controller: ControllerSettings = ControllerSettings()
     puppet: PuppetSettings = PuppetSettings()
@@ -468,6 +486,7 @@ class Settings:
     leash: LeashSettings = LeashSettings()
     external_ai: ExternalAISettings = ExternalAISettings()
     face: FaceSettings = FaceSettings()
+    tongue: TongueSettings = TongueSettings()
 
     def validate(self) -> None:
         for f in fields(self):
