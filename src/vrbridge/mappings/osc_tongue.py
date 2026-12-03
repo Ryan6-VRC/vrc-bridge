@@ -6,17 +6,24 @@ this mapping puts its values on the native blob through the face sender's feed, 
 avatar see one face.
 
 * **Input.** One UDP socket bound to `127.0.0.1:[tongue] port`. Each datagram is one JSON object,
-  `{"tongue": 1, "keys": {name: value, ...}}`, with names from `KEYS` and values in 0..1, raw: the
-  smoothing is here. Anything else is dropped, logged once per kind.
+  `{"tongue": 1, "keys": {name: value, ...}, "seen": v}`, with names from `KEYS` and values in 0..1,
+  raw: the smoothing is here. `seen`, optional, is the tracker's own confidence (0..1) that a tongue is
+  out, used only to hold the gate (below). Anything else is dropped, logged once per kind.
 * **Smoothing.** One `face_blob.OneEuro` per key under `[face]`'s knobs, stepped on each datagram with
   its real period, so the tongue keeps the face's feel. The filters restart from 0 whenever the values
   stop landing, so a tongue that comes back eases in rather than jumping from where it was.
 * **The gate.** Values land only while the face source's own `TongueOut` (the sender's `held`,
   filtered, before any override) is at or above `open_at`, and stop once it falls to `close_at` or
-  below, or the source goes inactive. `TongueOut` itself is never written. A threshold and not a
-  product, because an avatar that already scales its tongue shapes by `TongueOut` would otherwise be
-  scaled twice; many avatars do not, and on them this gate is what keeps a direction from bending a
-  tongue that is not out.
+  below, or the source goes inactive. A threshold and not a product, because an avatar that already
+  scales its tongue shapes by `TongueOut` would otherwise be scaled twice; many avatars do not, and on
+  them this gate is what keeps a direction from bending a tongue that is not out.
+* **The hold.** A source may lose the tongue while it points somewhere (a headset's own tracking can
+  read a tongue pointed up as not out at all). So an open gate is also held while the tracker's `seen`
+  is at or above `hold_at`, for at most `hold_secs` after the source last read `open_at` or more: the
+  source opens the gate, and the tracker can only keep it open. While the gate is open and the source
+  reads below `hold_out`, `TongueOut` is written as `hold_out`, so an avatar that scales its tongue
+  shapes by `TongueOut` still shows them; otherwise `TongueOut` is the source's, untouched, and the
+  tracker never writes it.
 * **Expiry.** Each write carries a `ttl` of `[tongue] ttl_secs`, so the sender drops the values by
   itself when the tracker stops, stalls or dies, whatever state this mapping is in. The keys are also
   cleared at once when the gate closes, on an avatar change and on stop.
@@ -61,6 +68,8 @@ class TongueFeedMapping(Mapping):
         self._filters = {k: OneEuro() for k in KEYS}
         self._open = False
         self._written = False
+        self._holding = False                # TongueOut is ours while the gate is held open (the hold)
+        self._last_high: Optional[float] = None
         self._last_rx: Optional[float] = None
         self._warned: set[str] = set()
         self._sock: Optional[socket.socket] = None
@@ -138,7 +147,7 @@ class TongueFeedMapping(Mapping):
             self._warned.add(kind)
             self.bridge.log.warning("osc_tongue: " + msg + " Logged once.", *args)
 
-    def _parse(self, data: bytes) -> Optional[dict[str, float]]:
+    def _parse(self, data: bytes) -> Optional[tuple[dict[str, float], float]]:
         try:
             msg = json.loads(data)
         except ValueError:
@@ -157,24 +166,38 @@ class TongueFeedMapping(Mapping):
                 self._warn_once("value", "a non-numeric value was dropped.")
                 return None
             out[k] = min(max(float(v), 0.0), 1.0)
-        return out
+        seen = msg.get("seen", 0.0)
+        if isinstance(seen, bool) or not isinstance(seen, (int, float)) or not math.isfinite(seen):
+            seen = 0.0
+        return out, min(max(float(seen), 0.0), 1.0)
 
     def _on_datagram(self, data: bytes, now: float) -> None:
-        values = self._parse(data)
-        if values is None:
+        parsed = self._parse(data)
+        if parsed is None:
             return
+        values, seen = parsed
         dt = _FIRST_DT if self._last_rx is None else min(max(now - self._last_rx, _MIN_DT), _MAX_DT)
         if self._last_rx is None:
             self.bridge.log.info("osc_tongue: tongue values arriving")
         self._last_rx = now
         g = self._sender.held("TongueOut")
+        t = self._tune
         with self._lock:
-            self._open = g is not None and (g >= self._tune.open_at or (self._open and g > self._tune.close_at))
+            if g is not None and g >= t.open_at:
+                self._last_high = now
+            held = self._last_high is not None and now - self._last_high <= t.hold_secs and seen >= t.hold_at
+            self._open = g is not None and (g >= t.open_at or (self._open and (g > t.close_at or held)))
             if not (self._open and self.enabled):
                 self._release()
                 return
             smoothed = {k: f.step(values.get(k, 0.0), dt, *self._knobs) for k, f in self._filters.items()}
-            self._sender.set_keys(smoothed, ttl=self._tune.ttl_secs)
+            if g < t.hold_out:
+                smoothed["TongueOut"] = t.hold_out
+                self._holding = True
+            elif self._holding:
+                self._sender.clear_keys(["TongueOut"])
+                self._holding = False
+            self._sender.set_keys(smoothed, ttl=t.ttl_secs)
             self._written = True
 
     def _expire(self, now: float) -> None:
@@ -189,8 +212,9 @@ class TongueFeedMapping(Mapping):
     def _release(self) -> None:
         """Under `_lock`: hand the keys back to the source and restart the filters."""
         if self._written:
-            self._sender.clear_keys(KEYS)
+            self._sender.clear_keys(KEYS + ("TongueOut",) if self._holding else KEYS)
             self._written = False
+        self._holding = False
         self._open = False
         for f in self._filters.values():
             f.x = f.dx = 0.0

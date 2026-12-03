@@ -23,7 +23,8 @@ from .fake_vrchat import FakeVRChat
 from .test_wardrobe import peer
 
 FACE = FaceSettings(enabled=True, port=0, rate=100.0, presence_timeout_secs=0.3, gate_poll_secs=0.05)
-TONGUE = TongueSettings(enabled=True, port=0, open_at=0.15, close_at=0.05, ttl_secs=0.15)
+TONGUE = TongueSettings(enabled=True, port=0, open_at=0.15, close_at=0.05, ttl_secs=0.15, hold_at=0.5, hold_secs=0.6,
+                        hold_out=0.3)
 _TONGUE_OUT = FB_NAMES.index("TongueOut")
 
 
@@ -47,6 +48,7 @@ class _Rig:
         self.tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.tongue_out = 0.0
         self.values = None                      # what the tracker sends every 10 ms; None sends nothing
+        self.seen = None                        # its "seen", when not None
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
         vrc.set_node(FULL_FACE_ADDR, True)
@@ -56,7 +58,10 @@ class _Rig:
         while not self._stop.is_set():
             self.tx.sendto(_face(self.tongue_out), ("127.0.0.1", self.face.port))
             if self.values is not None:
-                self.tx.sendto(json.dumps({"tongue": 1, "keys": self.values}).encode(),
+                msg = {"tongue": 1, "keys": self.values}
+                if self.seen is not None:
+                    msg["seen"] = self.seen
+                self.tx.sendto(json.dumps(msg).encode(),
                                ("127.0.0.1", self.tongue.port))
             time.sleep(0.01)
 
@@ -237,3 +242,50 @@ def test_no_feed_without_a_sender():
         assert "osc_tongue" not in router._mappings
     finally:
         set_settings(None)
+
+
+# ---- the hold: the source opens the gate, the tracker can only keep it open ---------------------
+
+def test_the_trackers_seen_holds_an_open_gate_when_the_source_loses_the_tongue(rig):
+    rig.values, rig.seen = dict(LEFT, TongueLeft=0.0, TongueUp=1.0), 0.9
+    rig.tongue_out = 1.0
+    assert _wait(lambda: rig.byte("TongueUp") > 200)
+    rig.tongue_out = 0.0                                   # the source reads a tongue pointed up as not out
+    assert _hold(lambda: rig.byte("TongueUp") > 200, secs=0.3)
+    assert rig.byte("TongueOut") == int(0.3 * 255)         # held at hold_out so the avatar's own gate stays open
+
+
+def test_seen_alone_never_opens_the_gate(rig):
+    rig.values, rig.seen = LEFT, 1.0
+    rig.tongue_out = 0.0
+    assert _wait(lambda: rig.byte("TongueLeft") == 0)
+    assert _hold(lambda: rig.byte("TongueLeft") == 0 and rig.byte("TongueOut") == 0)
+
+
+def test_the_hold_runs_out_after_hold_secs(rig):
+    rig.values, rig.seen = LEFT, 1.0
+    rig.tongue_out = 1.0
+    assert _wait(lambda: rig.byte("TongueLeft") > 200)
+    rig.tongue_out = 0.0
+    assert _wait(lambda: rig.byte("TongueLeft") == 0 and rig.byte("TongueOut") == 0, timeout=2.0)
+
+
+def test_without_seen_the_gate_closes_with_the_source(rig):
+    rig.values, rig.seen = LEFT, 0.2
+    rig.tongue_out = 1.0
+    assert _wait(lambda: rig.byte("TongueLeft") > 200)
+    rig.tongue_out = 0.0
+    assert _wait(lambda: rig.byte("TongueLeft") == 0, timeout=0.5)
+    assert _wait(lambda: rig.byte("TongueOut") == 0)        # the source's own filter settling, not a hold
+    assert BLOB_KEYS.index("TongueOut") not in rig.face._overrides
+
+
+def test_tongue_out_goes_back_to_the_source_when_it_returns(rig):
+    rig.values, rig.seen = LEFT, 0.9
+    rig.tongue_out = 1.0
+    assert _wait(lambda: rig.byte("TongueLeft") > 200)
+    rig.tongue_out = 0.0
+    assert _wait(lambda: rig.byte("TongueOut") == int(0.3 * 255))
+    rig.tongue_out = 0.6
+    assert _wait(lambda: rig.byte("TongueOut") > int(0.3 * 255) + 5)
+    assert BLOB_KEYS.index("TongueOut") not in rig.face._overrides

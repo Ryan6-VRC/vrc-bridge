@@ -464,12 +464,18 @@ class TongueSettings:
     open_at: float = 0.15                # the source's TongueOut at which tongue values start to land
     close_at: float = 0.05               # ... and below which they stop
     ttl_secs: float = 0.25               # a value not renewed within this is dropped from the blob
+    hold_at: float = 0.5                 # the tracker's `seen` that holds an open gate ...
+    hold_secs: float = 5.0               # ... for at most this long after the source last read open_at
+    hold_out: float = 0.3                # TongueOut written while the gate is open and the source reads below it
 
     def validate(self, at: str) -> None:
         _in_range(self.port, 0, 65535, f"{at}.port")
         _in_range(self.open_at, 0.0, 1.0, f"{at}.open_at")
         _in_range(self.close_at, 0.0, self.open_at, f"{at}.close_at")
         _positive(self.ttl_secs, f"{at}.ttl_secs")
+        _in_range(self.hold_at, 0.0, 1.0, f"{at}.hold_at")
+        _non_negative(self.hold_secs, f"{at}.hold_secs")
+        _in_range(self.hold_out, 0.0, 1.0, f"{at}.hold_out")
 
 
 @dataclass(frozen=True)
