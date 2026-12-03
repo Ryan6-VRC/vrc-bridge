@@ -9,9 +9,11 @@ avatar see one face.
   `{"tongue": 1, "keys": {name: value, ...}, "seen": v}`, with names from `KEYS` and values in 0..1,
   raw: the smoothing is here. `seen`, optional, is the tracker's own confidence (0..1) that a tongue is
   out, used only to hold the gate (below). Anything else is dropped, logged once per kind.
-* **Smoothing.** One `face_blob.OneEuro` per key under `[face]`'s knobs, stepped on each datagram with
-  its real period, so the tongue keeps the face's feel. The filters restart from 0 whenever the values
-  stop landing, so a tongue that comes back eases in rather than jumping from where it was.
+* **Smoothing.** One `face_blob.OneEuro` per key under `[tongue]`'s own knobs, stepped on each datagram
+  with its real period. A camera tracker's direction is noisier frame to frame than the face's weights,
+  so its defaults are far slower than `[face]`'s: on a recorded run of tongue circles they cut jumps of
+  more than 0.15 in one frame from 72 to 7 for about 56 ms of lag. The filters restart from 0 whenever
+  the values stop landing, so a tongue that comes back eases in rather than jumping from where it was.
 * **The gate.** Values land only while the face source's own `TongueOut` (the sender's `held`,
   filtered, before any override) is at or above `open_at`, and stop once it falls to `close_at` or
   below, or the source goes inactive. A threshold and not a product, because an avatar that already
@@ -20,10 +22,13 @@ avatar see one face.
 * **The hold.** A source may lose the tongue while it points somewhere (a headset's own tracking can
   read a tongue pointed up as not out at all). So an open gate is also held while the tracker's `seen`
   is at or above `hold_at`, for at most `hold_secs` after the source last read `open_at` or more: the
-  source opens the gate, and the tracker can only keep it open. While the gate is open and the source
-  reads below `hold_out`, `TongueOut` is written as `hold_out`, so an avatar that scales its tongue
-  shapes by `TongueOut` still shows them; otherwise `TongueOut` is the source's, untouched, and the
-  tracker never writes it.
+  source opens the gate, and the tracker can only keep it open.
+* **`TongueOut` while the gate is open.** The source's own value also dips while the tongue points
+  away from it, and an avatar's mouth shapes follow `TongueOut`. So while the gate is open and `seen`
+  is at or above `hold_at`, `TongueOut` falls no faster than `peak_decay` a second from the source's
+  recent peak, and while the gate is open it is never below `hold_out`. Where that floor is above the
+  source's value it is written; otherwise `TongueOut` is the source's, untouched. The tracker never
+  sends `TongueOut`.
 * **Expiry.** Each write carries a `ttl` of `[tongue] ttl_secs`, so the sender drops the values by
   itself when the tracker stops, stalls or dies, whatever state this mapping is in. The keys are also
   cleared at once when the gate closes, on an avatar change and on stop.
@@ -58,12 +63,12 @@ class TongueFeedMapping(Mapping):
     """Receive, gate, smooth and hand to the face sender; the module docstring is the contract."""
     name = "osc_tongue"
 
-    def __init__(self, bridge: VRBridge, sender, tuning=None, face_tuning=None):
+    def __init__(self, bridge: VRBridge, sender, tuning=None):
         super().__init__(bridge)
         self._sender = sender
         self._tune = tuning if tuning is not None else settings().tongue
-        face = face_tuning if face_tuning is not None else settings().face
-        self._knobs = (face.min_cutoff, face.beta, face.d_cutoff)
+        self._knobs = (self._tune.min_cutoff, self._tune.beta, self._tune.d_cutoff)
+        self._peak = 0.0                     # the source's recent TongueOut, falling at peak_decay a second
         self._lock = threading.Lock()        # the filters and the written flag: worker and callbacks
         self._filters = {k: OneEuro() for k in KEYS}
         self._open = False
@@ -191,8 +196,10 @@ class TongueFeedMapping(Mapping):
                 self._release()
                 return
             smoothed = {k: f.step(values.get(k, 0.0), dt, *self._knobs) for k, f in self._filters.items()}
-            if g < t.hold_out:
-                smoothed["TongueOut"] = t.hold_out
+            self._peak = max(g, self._peak - t.peak_decay * dt)
+            floor = max(self._peak if seen >= t.hold_at else 0.0, t.hold_out)
+            if floor > g:
+                smoothed["TongueOut"] = floor
                 self._holding = True
             elif self._holding:
                 self._sender.clear_keys(["TongueOut"])
@@ -216,5 +223,6 @@ class TongueFeedMapping(Mapping):
             self._written = False
         self._holding = False
         self._open = False
+        self._peak = 0.0
         for f in self._filters.values():
             f.x = f.dx = 0.0

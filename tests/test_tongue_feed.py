@@ -24,7 +24,7 @@ from .test_wardrobe import peer
 
 FACE = FaceSettings(enabled=True, port=0, rate=100.0, presence_timeout_secs=0.3, gate_poll_secs=0.05)
 TONGUE = TongueSettings(enabled=True, port=0, open_at=0.15, close_at=0.05, ttl_secs=0.15, hold_at=0.5, hold_secs=0.6,
-                        hold_out=0.3)
+                        hold_out=0.3, peak_decay=5.0)   # the peak falls to hold_out in about 0.14 s here
 _TONGUE_OUT = FB_NAMES.index("TongueOut")
 
 
@@ -42,7 +42,7 @@ class _Rig:
         self.face = FaceSenderMapping(self.bridge, tuning=FACE)
         self.face.register()
         self.face.activate()
-        self.tongue = TongueFeedMapping(self.bridge, self.face, tuning=TONGUE, face_tuning=FACE)
+        self.tongue = TongueFeedMapping(self.bridge, self.face, tuning=TONGUE)
         self.tongue.register()
         self.tongue.activate()
         self.tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -252,7 +252,7 @@ def test_the_trackers_seen_holds_an_open_gate_when_the_source_loses_the_tongue(r
     assert _wait(lambda: rig.byte("TongueUp") > 200)
     rig.tongue_out = 0.0                                   # the source reads a tongue pointed up as not out
     assert _hold(lambda: rig.byte("TongueUp") > 200, secs=0.3)
-    assert rig.byte("TongueOut") == int(0.3 * 255)         # held at hold_out so the avatar's own gate stays open
+    assert _wait(lambda: rig.byte("TongueOut") == int(0.3 * 255))   # held at hold_out so the avatar's own gate stays open
 
 
 def test_seen_alone_never_opens_the_gate(rig):
@@ -289,3 +289,23 @@ def test_tongue_out_goes_back_to_the_source_when_it_returns(rig):
     rig.tongue_out = 0.6
     assert _wait(lambda: rig.byte("TongueOut") > int(0.3 * 255) + 5)
     assert BLOB_KEYS.index("TongueOut") not in rig.face._overrides
+
+
+def test_tongue_out_falls_slowly_from_its_peak_while_the_tracker_sees_the_tongue():
+    """The source's TongueOut dips while the tongue points away; the floor keeps the avatar's mouth from following."""
+    tune = TongueSettings(enabled=True, port=0, ttl_secs=0.15, hold_at=0.5, hold_secs=5.0, hold_out=0.3, peak_decay=0.5)
+    with FakeVRChat() as vrc:
+        r = _Rig(vrc)
+        r.tongue.deactivate()
+        r.tongue = TongueFeedMapping(r.bridge, r.face, tuning=tune)
+        r.tongue.register(); r.tongue.activate()
+        try:
+            r.values, r.seen, r.tongue_out = LEFT, 0.9, 1.0
+            assert _wait(lambda: r.byte("TongueLeft") > 200 and r.byte("TongueOut") == 255)
+            r.tongue_out = 0.5                              # the source dips
+            time.sleep(0.4)
+            assert r.byte("TongueOut") > int(0.7 * 255)     # about 1.0 less 0.5 a second, not the source's 0.5
+            r.seen = 0.1                                    # the tracker loses the tongue: the source's own again
+            assert _wait(lambda: abs(r.byte("TongueOut") - int(0.5 * 255)) <= 3)
+        finally:
+            r.close()

@@ -457,8 +457,8 @@ class FaceSettings:
 @dataclass(frozen=True)
 class TongueSettings:
     """`osc_tongue`: tongue direction and roll from a separate tracker onto the face sender's blob,
-    gated on the source's own `TongueOut`. Its module docstring owns the wire and the gate.
-    Smoothing uses `[face]`'s knobs, so the tongue moves in step with the rest of the face."""
+    gated on the source's own `TongueOut`. Its module docstring owns the wire, the gate and why its
+    smoothing is slower than the face's; the knobs are `[face]`'s kind, cutoffs in Hz."""
     enabled: bool = False                # registered beside a running face sender when true
     port: int = 9024                     # loopback UDP; 0 takes any free port, for tests
     open_at: float = 0.15                # the source's TongueOut at which tongue values start to land
@@ -466,7 +466,11 @@ class TongueSettings:
     ttl_secs: float = 0.25               # a value not renewed within this is dropped from the blob
     hold_at: float = 0.5                 # the tracker's `seen` that holds an open gate ...
     hold_secs: float = 5.0               # ... for at most this long after the source last read open_at
-    hold_out: float = 0.3                # TongueOut written while the gate is open and the source reads below it
+    hold_out: float = 0.3                # TongueOut's least while the gate is open
+    peak_decay: float = 0.5              # TongueOut's fall a second from its recent peak while `seen` holds
+    min_cutoff: float = 1.5              # the tongue's One-Euro filter
+    beta: float = 0.05
+    d_cutoff: float = 1.0
 
     def validate(self, at: str) -> None:
         _in_range(self.port, 0, 65535, f"{at}.port")
@@ -476,6 +480,10 @@ class TongueSettings:
         _in_range(self.hold_at, 0.0, 1.0, f"{at}.hold_at")
         _non_negative(self.hold_secs, f"{at}.hold_secs")
         _in_range(self.hold_out, 0.0, 1.0, f"{at}.hold_out")
+        _non_negative(self.peak_decay, f"{at}.peak_decay")
+        _positive(self.min_cutoff, f"{at}.min_cutoff")
+        _non_negative(self.beta, f"{at}.beta")
+        _positive(self.d_cutoff, f"{at}.d_cutoff")
 
 
 @dataclass(frozen=True)
